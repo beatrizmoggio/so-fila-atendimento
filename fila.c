@@ -78,3 +78,56 @@ static int finalizar(void){
     nome_atendimento[0] = '\0';
     return 0;
 }
+
+
+// -------------------------------------------------------------------
+// 						REGISTRO DO DISPOSITIVO
+// -------------------------------------------------------------------
+// faz o /dev/fila nascer com permissao rw para todos
+static char *fila_devnode(const struct device *dev, umode_t *mode){
+    if (mode) *mode = 0666;
+    return NULL;
+}
+
+static int __init fila_init(void){
+    int codigo_retorno;
+
+    // 1. reserva major/minor
+    codigo_retorno = alloc_chrdev_region(&dev_num, 0, 1, DEVICE_NAME);
+    if (codigo_retorno < 0) return codigo_retorno;
+
+    // 2. liga as file_operations ao numero reservado (fops entra na etapa da isabela)
+	cdev_init(&fila_cdev, NULL);
+    fila_cdev.owner = THIS_MODULE;
+    codigo_retorno = cdev_add(&fila_cdev, dev_num, 1);
+    if (codigo_retorno < 0) goto err_region;
+
+    // 3. cria a classe
+    fila_class = class_create(CLASS_NAME);
+    if (IS_ERR(fila_class)){
+        codigo_retorno = PTR_ERR(fila_class);
+        goto err_cdev;
+    }
+    fila_class->devnode = fila_devnode;
+
+    // 4. cria /dev/fila
+    if (IS_ERR(device_create(fila_class, NULL, dev_num, NULL, DEVICE_NAME))){
+        codigo_retorno = -ENOMEM;
+        goto err_class;
+    }
+
+    // 5. /proc (luiza)
+    // ----------------
+
+    pr_info("fila: carregado (major=%d, minor=%d)\n", MAJOR(dev_num), MINOR(dev_num));
+    return 0;
+
+    // desfaz na ordem inversa se algo falhar
+	err_class:
+		class_destroy(fila_class);
+	err_cdev:
+		cdev_del(&fila_cdev);
+	err_region:
+		unregister_chrdev_region(dev_num, 1);
+		return codigo_retorno;
+}
