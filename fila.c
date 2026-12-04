@@ -59,6 +59,7 @@ static int emitir (const char *nome){
     return senha;
 }
 
+
 // chama o primeiro da fila -> retorna a senha ou -EBUSY/-EAGAIN
 static int chamar(void){
     if (em_atendimento) return -EBUSY;
@@ -70,6 +71,7 @@ static int chamar(void){
     qtd--;
     return em_atendimento;
 }
+
 
 // finaliza o atendimento atual -> retorna 0 ou -EINVAL
 static int finalizar(void){
@@ -88,6 +90,7 @@ static char *fila_devnode(const struct device *dev, umode_t *mode){
     if (mode) *mode = 0666;
     return NULL;
 }
+
 
 static int __init fila_init(void){
     int codigo_retorno;
@@ -122,7 +125,7 @@ static int __init fila_init(void){
     pr_info("fila: carregado (major=%d, minor=%d)\n", MAJOR(dev_num), MINOR(dev_num));
     return 0;
 
-    // desfaz na ordem inversa se algo falhar
+    // desfaz na ordem inversa se algo falhar (goto)
 	err_class:
 		class_destroy(fila_class);
 	err_cdev:
@@ -131,3 +134,19 @@ static int __init fila_init(void){
 		unregister_chrdev_region(dev_num, 1);
 		return codigo_retorno;
 }
+
+
+static void __exit fila_exit(void){
+    device_destroy(fila_class, dev_num);
+    class_destroy(fila_class);
+    cdev_del(&fila_cdev);
+    unregister_chrdev_region(dev_num, 1);
+    pr_info("FILA: removido.\n");
+}
+
+
+module_init(fila_init);
+module_exit(fila_exit);
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Equipe SO: Beatriz, Isabela e Luiza");
+MODULE_DESCRIPTION("Gerenciador de fila de atendimento (dispositivo virtual)");
