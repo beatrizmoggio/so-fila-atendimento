@@ -1,0 +1,21 @@
+# artefatos de compilacao do kernel (kbuild)
+*.o
+*.ko
+*.mod
+*.mod.c
+*.order
+*.symvers
+*.cmd
+.tmp_versions/
+.*.d
+.cache.mk
+
+# binarios de espaco de usuario
+teste
+concorrencia
+
+# arquivos temporarios de editores/sistema
+*~
+*.swp
+*.swo
+.DS_Store
