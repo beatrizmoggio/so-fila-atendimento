@@ -16,11 +16,16 @@
 #include <linux/device.h>   // criacao de classes e nos de dispositivo em /dev (class_create, device_create)
 #include <linux/uaccess.h>  // transferencia segura de dados entre espaco do kernel e espaco do usuario
 #include <linux/string.h>   // funcoes de manipulacao de strings no kernel (ex.: strscpy, strim)
+#include <linux/slab.h>     // alocacao de memoria no kernel (kmalloc, kfree)
+
+#include "fila_ioctl.h"
 
 #define DEVICE_NAME 	"fila"
 #define CLASS_NAME  	"fila_class"
 #define MAX_CAPACIDADE  1000
 #define MAX_NOME		32
+#define LISTA_MAX		20
+#define READ_BUF		2048
 
 struct entrada {
 	int senha;
@@ -82,6 +87,9 @@ static int finalizar(void){
 }
 
 
+// -------------------------------------------------------------------
+// 					  open / release / read/ write
+// -------------------------------------------------------------------
 
 static int fila_open(struct inode *inode, struct file *filp){
     atomic_long_inc(&st_opens);
@@ -95,7 +103,7 @@ static int fila_release(struct inode *inode, struct file *filp){
     return 0;
 }
 
-
+//read(): devolve um texto com o status da fila
 static ssize_t fila_read(struct file *filp, char __user *ubuf, size_t count, loff_t *ppos){
     char *kbuf;
     int len = 0;
@@ -107,7 +115,7 @@ static ssize_t fila_read(struct file *filp, char __user *ubuf, size_t count, lof
 
     if(!kbuf){
         atomic_long_inc(&st_erros);
-        ret = -ENOMEM;
+        return -ENOMEM;
     }
 
     if(fila_lock()){
@@ -127,26 +135,29 @@ static ssize_t fila_read(struct file *filp, char __user *ubuf, size_t count, lof
 
     for(i = 0; i < n; i++){
         struct entrada *e = &fila[(inicio + i) % MAX_CAPACIDADE];
-        len += scnprintf(kbuf + len, READ_BUF - len, " ... e mais %u\n", e->senha, e->nome);
+        len += scnprintf(kbuf + len, READ_BUF - len, " senha %d: %s\n", e->senha, e->nome);
     }
 
     if(qtd > n) len += scnprintf(kbuf + len, READ_BUF - len, " ... e mais %u\n", qtd - n);
     fila_unlock();
 
+    //simple_read_from_buffer cuida do offset, tamanho e copy_to_user
     ret = simple_read_from_buffer(ubuf, count, ppos, kbuf, len);
     kfree(kbuf);
     return ret;
 }
 
+//write(): o texto recebido e o NOME do cliente. Emite uma senha
 static ssize_t fila_write(struct file *filp, const char __user *ubuf, size_t count, loff_t *ppos){
-    char kbuf[NOME_MAX];
+    char kbuf[MAX_NOME];
     char *nome;
     int senha;
 
     atomic_long_inc(&st_writes);
     if(count == 0) return 0;
 
-    if(cont >= NOME_MAX){
+    //Nome grande demais
+    if(count >= MAX_NOME){
         atomic_long_inc(&st_erros);
         return -EINVAL; //validação do parâmetro
     }
@@ -245,7 +256,7 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
         responde = true;
         break;
 
-    case FILA_GET_CAPACIDADE:
+    case FILA_SET_CAPACIDADE:
         if(nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd){
             codigo_retorno = -EINVAL;
         } else{
@@ -261,7 +272,7 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
     fila_unlock();
 
     //devolve o resultado ao usuário fora da seção crítica
-    if(codigo_retorno == 0 && responde && put_user(valor_resposta, uarq)) codigo_retorno = -EFAULT;
+    if(codigo_retorno == 0 && responde && put_user(valor_resposta, uarg)) codigo_retorno = -EFAULT;
 
     if(codigo_retorno < 0) atomic_long_inc(&st_erros);
     return codigo_retorno;
@@ -271,6 +282,16 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
 // -------------------------------------------------------------------
 // 						REGISTRO DO DISPOSITIVO
 // -------------------------------------------------------------------
+
+static const struct file_operations fila_fops = {
+    .owner          = THIS_MODULE,
+    .open           = fila_open,
+    .release        = fila_release,
+    .read           = fila_read,
+    .write          = fila_write,
+    .unlocked_ioctl = fila_ioctl,
+};
+
 // faz o /dev/fila nascer com permissao rw para todos
 static char *fila_devnode(const struct device *dev, umode_t *mode){
     if (mode) *mode = 0666;
@@ -286,7 +307,7 @@ static int __init fila_init(void){
     if (codigo_retorno < 0) return codigo_retorno;
 
     // 2. liga as file_operations ao numero reservado (fops entra na etapa da isabela)
-	cdev_init(&fila_cdev, NULL);
+	cdev_init(&fila_cdev, &fila_fops);
     fila_cdev.owner = THIS_MODULE;
     codigo_retorno = cdev_add(&fila_cdev, dev_num, 1);
     if (codigo_retorno < 0) goto err_region;
