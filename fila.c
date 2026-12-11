@@ -46,6 +46,18 @@ static int em_atendimento = 0;				// 0 = ninguem sendo atendido
 static char nome_atendimento[MAX_NOME];
 
 
+// variaveis atomicas do uso 
+static atomic_long_t st_opens = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_releases = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_reads = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_writes = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_ioctls = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_emitidas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_chamadas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_finalizadas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_rejeitadas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_erros = ATOMIC_LONG_INIT(0);
+
 // ------------------------------------------------------------------
 //                      OPERAÇÕES SOBRE A FILA
 // ------------------------------------------------------------------
