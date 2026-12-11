@@ -45,7 +45,6 @@ static int prox_senha = 1;					// proxima senha a emitir
 static int em_atendimento = 0;				// 0 = ninguem sendo atendido
 static char nome_atendimento[MAX_NOME];
 
-
 // variaveis atomicas do uso 
 static atomic_long_t st_opens = ATOMIC_LONG_INIT(0);
 static atomic_long_t st_releases = ATOMIC_LONG_INIT(0);
@@ -57,6 +56,22 @@ static atomic_long_t st_chamadas = ATOMIC_LONG_INIT(0);
 static atomic_long_t st_finalizadas = ATOMIC_LONG_INIT(0);
 static atomic_long_t st_rejeitadas = ATOMIC_LONG_INIT(0);
 static atomic_long_t st_erros = ATOMIC_LONG_INIT(0);
+
+// se usa mutex, =1 e se nao =0, se nao, é sem proteção
+static bool usar_mutex = true;
+module_param(usar_mutex, bool, 0444);
+MODULE_PARM_DESC(usar_mutex, "1 = protege a fila com mutex; 0 = sem protecao (demo)");
+
+// trava a fila
+static int fila_lock(void){
+	if (!usar_mutex) return 0;
+	return mutex_lock_interruptible(&fila_mutex);
+}
+
+// destrava a fila
+static void fila_unlock(void){
+	if (usar_mutex) mutex_unlock(&fila_mutex);
+}
 
 // ------------------------------------------------------------------
 //                      OPERAÇÕES SOBRE A FILA
@@ -110,7 +125,7 @@ static int fila_open(struct inode *inode, struct file *filp){
 }
 
 static int fila_release(struct inode *inode, struct file *filp){
-    atomic_long_inc(&st_closes);
+    atomic_long_inc(&st_releases);
     pr_info("fila: release\n");
     return 0;
 }
