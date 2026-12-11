@@ -96,6 +96,93 @@ static int fila_release(struct inode *inode, struct file *filp){
 }
 
 
+static ssize_t fila_read(struct file *filp, char __user *ubuf, size_t count, loff_t *ppos){
+    char *kbuf;
+    int len = 0;
+    unsigned int i, n;
+    ssize_t ret;
+
+    atomic_long_inc(&st_reads);
+    kbuf = kmalloc(READ_BUF, GFP_KERNEL);
+
+    if(!kbuf){
+        atomic_long_inc(&st_erros);
+        ret = -ENOMEM;
+    }
+
+    if(fila_lock()){
+        kfree(kbuf);
+        return -ERESTARTSYS;
+    }
+
+    if(em_atendimento){
+        len += scnprintf(kbuf + len, READ_BUF - len, "em atendimento: %d (%s)\n", em_atendimento, nome_atendimento);
+    } else{
+        len += scnprintf(kbuf + len, READ_BUF - len, "em atendimento: nenhum\n");
+    }
+
+    len += scnprintf(kbuf + len, READ_BUF - len, "ultima senha emitida: %d\n", prox_senha - 1);
+    len += scnprintf(kbuf + len, READ_BUF - len, "na fila:  %u de %d\n" , qtd, capacidade);
+    n = min_t(unsigned int, qtd, LISTA_MAX);
+
+    for(i = 0; i < n; i++){
+        struct entrada *e = &fila[(inicio + i) % MAX_CAPACIDADE];
+        len += scnprintf(kbuf + len, READ_BUF - len, " ... e mais %u\n", e->senha, e->nome);
+    }
+
+    if(qtd > n) len += scnprintf(kbuf + len, READ_BUF - len, " ... e mais %u\n", qtd - n);
+    fila_unlock();
+
+    ret = simple_read_from_buffer(ubuf, count, ppos, kbuf, len);
+    kfree(kbuf);
+    return ret;
+}
+
+static ssize_t fila_write(struct file *filp, const char __user *ubuf, size_t count, loff_t *ppos){
+    char kbuf[NOME_MAX];
+    char *nome;
+    int senha;
+
+    atomic_long_inc(&st_writes);
+    if(count == 0) return 0;
+
+    if(cont >= NOME_MAX){
+        atomic_long_inc(&st_erros);
+        return -EINVAL; //validação do parâmetro
+    }
+
+    //ponteiro inválido
+    if(copy_from_user(kbuf, ubuf, count)){
+        atomic_long_inc(&st_erros);
+        return -EFAULT;
+    }
+
+    kbuf[count] = '\0';
+    nome = strim(kbuf); //tira espaços e '\n'
+
+    //nome vazio
+    if(*nome == '\0'){
+        atomic_long_inc(&st_erros);
+        return -EINVAL;
+    }
+
+    if(fila_lock()){
+        return -ERESTARTSYS;
+    }
+
+    senha = emitir(nome);
+    fila_unlock();
+
+    if(senha < 0){
+        atomic_long_inc(&st_erros);
+        return senha;   
+    }
+
+    pr_info("fila: senha %d emitida para %s\n", senha, nome);
+    return count;
+}
+
+
 // -------------------------------------------------------------------
 // 						REGISTRO DO DISPOSITIVO
 // -------------------------------------------------------------------
