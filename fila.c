@@ -82,6 +82,20 @@ static int finalizar(void){
 }
 
 
+
+static int fila_open(struct inode *inode, struct file *filp){
+    atomic_long_inc(&st_opens);
+    pr_info("fila: open\n");
+    return 0;
+}
+
+static int fila_release(struct inode *inode, struct file *filp){
+    atomic_long_inc(&st_closes);
+    pr_info("fila: release\n");
+    return 0;
+}
+
+
 // -------------------------------------------------------------------
 // 						REGISTRO DO DISPOSITIVO
 // -------------------------------------------------------------------
