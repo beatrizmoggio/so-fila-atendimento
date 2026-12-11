@@ -17,7 +17,9 @@
 #include <linux/uaccess.h>  // transferencia segura de dados entre espaco do kernel e espaco do usuario
 #include <linux/string.h>   // funcoes de manipulacao de strings no kernel (ex.: strscpy, strim)
 #include <linux/slab.h>     // alocacao de memoria no kernel (kmalloc, kfree)
-
+#include <linux/delay.h>    //  usa o udelay
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include "fila_ioctl.h"
 
 #define DEVICE_NAME 	"fila"
@@ -45,6 +47,33 @@ static int prox_senha = 1;					// proxima senha a emitir
 static int em_atendimento = 0;				// 0 = ninguem sendo atendido
 static char nome_atendimento[MAX_NOME];
 
+// variaveis atomicas do uso 
+static atomic_long_t st_opens = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_releases = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_reads = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_writes = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_ioctls = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_emitidas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_chamadas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_finalizadas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_rejeitadas = ATOMIC_LONG_INIT(0);
+static atomic_long_t st_erros = ATOMIC_LONG_INIT(0);
+
+// se usa mutex, =1 e se nao =0, se nao, é sem proteção
+static bool usar_mutex = true;
+module_param(usar_mutex, bool, 0444);
+MODULE_PARM_DESC(usar_mutex, "1 = protege a fila com mutex; 0 = sem protecao (demo)");
+
+// trava a fila
+static int fila_lock(void){
+	if (!usar_mutex) return 0;
+	return mutex_lock_interruptible(&fila_mutex);
+}
+
+// destrava a fila
+static void fila_unlock(void){
+	if (usar_mutex) mutex_unlock(&fila_mutex);
+}
 
 // ------------------------------------------------------------------
 //                      OPERAÇÕES SOBRE A FILA
@@ -57,6 +86,7 @@ static int emitir (const char *nome){
 
     idx = (inicio + qtd) % MAX_CAPACIDADE;
     senha = prox_senha;
+    if (!usar_mutex) udelay(2);
     prox_senha = senha + 1;
     fila[idx].senha = senha;
     strscpy(fila[idx].nome, nome, MAX_NOME);
@@ -98,7 +128,7 @@ static int fila_open(struct inode *inode, struct file *filp){
 }
 
 static int fila_release(struct inode *inode, struct file *filp){
-    atomic_long_inc(&st_closes);
+    atomic_long_inc(&st_releases);
     pr_info("fila: release\n");
     return 0;
 }
@@ -280,6 +310,100 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
 
 
 // -------------------------------------------------------------------
+// 							PROCESSAMENTO DA FILA
+// -------------------------------------------------------------------
+static int fila_proc_show(struct seq_file *m, void *v){
+	if (fila_lock()) return -ERESTARTSYS;
+	seq_puts(m, "\n=========== Estado ===========\n");
+	seq_printf(m, "> capacidade:       %d\n", capacidade);
+	seq_printf(m, "> tamanho da fila:  %u\n", qtd);
+
+	if (em_atendimento) seq_printf(m, "	> em atendimento:   %d (%s)\n", em_atendimento, nome_atendimento);
+	else seq_puts(m, "> em atendimento:   ninguem\n");
+	seq_printf(m, "> proxima senha:    %d\n", prox_senha);
+	fila_unlock();
+
+	seq_puts(m, "\n=========== Estatisticas ===========\n");
+	seq_printf(m, "> open():            %ld\n", atomic_long_read(&st_opens));
+	seq_printf(m, "> release():         %ld\n", atomic_long_read(&st_releases));
+	seq_printf(m, "> read():            %ld\n", atomic_long_read(&st_reads));
+	seq_printf(m, "> write():           %ld\n", atomic_long_read(&st_writes));
+	seq_printf(m, "> ioctl():           %ld\n\n", atomic_long_read(&st_ioctls));
+	seq_printf(m, "> senhas emitidas:   %ld\n", atomic_long_read(&st_emitidas));
+	seq_printf(m, "> senhas chamadas:   %ld\n", atomic_long_read(&st_chamadas));
+	seq_printf(m, "> atend. finaliz.:   %ld\n", atomic_long_read(&st_finalizadas));
+	seq_printf(m, "> rejeit. (cheia):   %ld\n", atomic_long_read(&st_rejeitadas));
+	seq_printf(m, "> operacoes c/ erro: %ld\n\n", atomic_long_read(&st_erros));
+	return 0;
+}
+
+
+static int fila_proc_open(struct inode *inode, struct file *file){
+	return single_open(file, fila_proc_show, NULL);
+}
+
+
+static ssize_t fila_proc_write(struct file *file, const char __user *ubuf, size_t count, loff_t *ppos){
+	char kbuf[32];
+	int nova_capacidade, codigo_retorno;
+
+	if (count == 0 || count >= sizeof(kbuf)) return -EINVAL;
+	if (copy_from_user(kbuf, ubuf, count)) return -EFAULT;
+	kbuf[count] = '\0';
+
+	// zera as estatisticas
+	if (sysfs_streq(kbuf, "reset")) {
+		atomic_long_set(&st_opens, 0);
+		atomic_long_set(&st_releases, 0);
+		atomic_long_set(&st_reads, 0);
+		atomic_long_set(&st_writes, 0);
+		atomic_long_set(&st_ioctls, 0);
+		atomic_long_set(&st_emitidas, 0);
+		atomic_long_set(&st_chamadas, 0);
+		atomic_long_set(&st_finalizadas, 0);
+		atomic_long_set(&st_rejeitadas, 0);
+		atomic_long_set(&st_erros, 0);
+		return count;
+	}
+
+	// reinicia a fila
+	if (sysfs_streq(kbuf, "zerar")) {
+		if (fila_lock()) return -ERESTARTSYS;
+		inicio = 0;
+		qtd = 0;
+		prox_senha = 1;
+		em_atendimento = 0;
+		nome_atendimento[0] = '\0';
+		fila_unlock();
+		return count;
+	}
+
+	codigo_retorno = kstrtoint(kbuf, 10, &nova_capacidade);
+	if (codigo_retorno) return codigo_retorno; 				 // -EINVAL ou -ERANGE
+
+	if (fila_lock())
+		return -ERESTARTSYS;
+	if (nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd) {
+		fila_unlock();
+		return -EINVAL;
+	}
+
+	capacidade = nova_capacidade;
+	fila_unlock();
+	return count;
+}
+
+
+static const struct proc_ops fila_proc_ops = {
+	.proc_open    = fila_proc_open,
+	.proc_read    = seq_read,
+	.proc_lseek   = seq_lseek,
+	.proc_release = single_release,
+	.proc_write   = fila_proc_write,
+};
+
+
+// -------------------------------------------------------------------
 // 						REGISTRO DO DISPOSITIVO
 // -------------------------------------------------------------------
 
@@ -326,8 +450,11 @@ static int __init fila_init(void){
         goto err_class;
     }
 
-    // 5. /proc (luiza)
-    // ----------------
+    // cria /proc/fila
+    if (!proc_create("fila", 0644, NULL, &fila_proc_ops)){
+		codigo_retorno = -ENOMEM;
+		goto err_device;
+	}
 
     pr_info("fila: carregado (major=%d, minor=%d)\n", MAJOR(dev_num), MINOR(dev_num));
     return 0;
@@ -344,6 +471,7 @@ static int __init fila_init(void){
 
 
 static void __exit fila_exit(void){
+    remove_proc_entry("fila", NULL);
     device_destroy(fila_class, dev_num);
     class_destroy(fila_class);
     cdev_del(&fila_cdev);
