@@ -182,6 +182,91 @@ static ssize_t fila_write(struct file *filp, const char __user *ubuf, size_t cou
     return count;
 }
 
+// -------------------------------------------------------------------
+// 					        	ioctl
+// -------------------------------------------------------------------
+static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
+    int __user *uarg = (int __user *)arg;
+    int valor_resposta = 0, nova_capacidade = 0, resultado;
+    bool responde = false;
+    long codigo_retorno = 0;
+
+    atomic_long_inc(&st_ioctls);
+
+
+    if(_IOC_TYPE(cmd) != FILA_MAGIC){
+        atomic_long_inc(&st_erros);
+        return -ENOTTY;
+    }
+
+    if(cmd == FILA_SET_CAPACIDADE && get_user(nova_capacidade, uarg)){
+        atomic_long_inc(&st_erros);
+        return -EFAULT;
+    }
+
+    if(fila_lock()){
+        return -ERESTARTSYS;
+    }
+
+    switch (cmd){
+    case FILA_NOVA_SENHA:
+        resultado = emitir("anonimo");
+
+        if (resultado < 0){
+            codigo_retorno = resultado;
+        } else {
+            valor_resposta = resultado;
+            responde = true;
+        }
+
+        break;
+
+    case FILA_CHAMAR:
+        resultado = chamar();
+        if(resultado < 0){
+            codigo_retorno = resultado;
+        } else{
+            valor_resposta = resultado;
+            responde = true;
+        }
+        break;
+
+    case FILA_FINALIZAR:
+        codigo_retorno = finalizar();
+        break;
+
+    case FILA_GET_TAMANHO:
+        valor_resposta = qtd;
+        responde = true;
+        break;
+
+    case FILA_GET_ATUAL:
+        valor_resposta = em_atendimento;
+        responde = true;
+        break;
+
+    case FILA_GET_CAPACIDADE:
+        if(nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd){
+            codigo_retorno = -EINVAL;
+        } else{
+            capacidade = nova_capacidade;
+        }
+        break;
+
+    default:
+        codigo_retorno = -ENOTTY;
+        break;
+    }
+
+    fila_unlock();
+
+    //devolve o resultado ao usuário fora da seção crítica
+    if(codigo_retorno == 0 && responde && put_user(valor_resposta, uarq)) codigo_retorno = -EFAULT;
+
+    if(codigo_retorno < 0) atomic_long_inc(&st_erros);
+    return codigo_retorno;
+}
+
 
 // -------------------------------------------------------------------
 // 						REGISTRO DO DISPOSITIVO
