@@ -244,32 +244,27 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
 
     atomic_long_inc(&st_ioctls);
 
-
     if(_IOC_TYPE(cmd) != FILA_MAGIC){
         atomic_long_inc(&st_erros);
         return -ENOTTY;
     }
 
-    if(cmd == FILA_SET_CAPACIDADE && get_user(nova_capacidade, uarg)){
-        atomic_long_inc(&st_erros);
-        return -EFAULT;
-    }
+    if (cmd == FILA_SET_CAPACIDADE && get_user(nova_capacidade, uarg)){
+		atomic_long_inc(&st_erros);
+		return -EFAULT;
+	}
 
-    if(fila_lock()){
-        return -ERESTARTSYS;
-    }
+	if (fila_lock()) return -ERESTARTSYS;
 
     switch (cmd){
     case FILA_NOVA_SENHA:
         resultado = emitir("anonimo");
-
         if (resultado < 0){
             codigo_retorno = resultado;
         } else {
             valor_resposta = resultado;
             responde = true;
         }
-
         break;
 
     case FILA_CHAMAR:
@@ -297,25 +292,23 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
         break;
 
     case FILA_SET_CAPACIDADE:
-        if(nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd){
-            codigo_retorno = -EINVAL;
-        } else{
-            capacidade = nova_capacidade;
-        }
-        break;
+		if (nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd) codigo_retorno = -EINVAL;
+		else capacidade = nova_capacidade;
+		break;
 
     default:
+        atomic_long_inc(&st_erros);
         codigo_retorno = -ENOTTY;
         break;
     }
 
     fila_unlock();
 
-    //devolve o resultado ao usuário fora da seção crítica
-    if(codigo_retorno == 0 && responde && put_user(valor_resposta, uarg)) codigo_retorno = -EFAULT;
+    // devolve o resultado ao usuário fora da secao critica
+    if (codigo_retorno == 0 && responde && put_user(valor_resposta, uarg)) codigo_retorno = -EFAULT;
 
-    if(codigo_retorno < 0) atomic_long_inc(&st_erros);
-    return codigo_retorno;
+	if (codigo_retorno < 0) atomic_long_inc(&st_erros);
+	return codigo_retorno;
 }
 
 
