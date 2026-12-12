@@ -8,18 +8,21 @@
 // ERESTARTSYS = interrupcao de sistema (sinal recebido durante a espera do mutex)
 // ERANGE = valor fora do intervalo permitido (ex.: capacidade < 1 ou > MAX_CAPACIDADE)
 
-#include <linux/init.h>     // macros de inicializacao e saida do kernel (__init, __exit)
-#include <linux/module.h>   // suporte a modulos carregaveis (module_init, module_exit, MODULE_LICENSE)
-#include <linux/kernel.h>   // funcoes e macros basicas do kernel (ex.: pr_info, tipos e limites)
-#include <linux/fs.h>       // alocacao de major/minor e estrutura file_operations
-#include <linux/cdev.h>     // registro e manipulacao de dispositivos de caracteres (struct cdev)
-#include <linux/device.h>   // criacao de classes e nos de dispositivo em /dev (class_create, device_create)
-#include <linux/uaccess.h>  // transferencia segura de dados entre espaco do kernel e espaco do usuario
-#include <linux/string.h>   // funcoes de manipulacao de strings no kernel (ex.: strscpy, strim)
-#include <linux/slab.h>     // alocacao de memoria no kernel (kmalloc, kfree)
-#include <linux/delay.h>    //  usa o udelay
+#include <linux/fs.h>
+#include <linux/init.h>
+#include <linux/cdev.h>
+#include <linux/slab.h>
+#include <linux/mutex.h>
+#include <linux/delay.h>
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/device.h>
+#include <linux/string.h>
+#include <linux/atomic.h>
+#include <linux/uaccess.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+
 #include "fila_ioctl.h"
 
 #define DEVICE_NAME 	"fila"
@@ -38,7 +41,8 @@ static dev_t dev_num;
 static struct cdev fila_cdev;
 static struct class *fila_class;
 
-// estado da fila circular
+// estado da fila circular (protegido por fila_mutex)
+static DEFINE_MUTEX(fila_mutex);
 static struct entrada fila[MAX_CAPACIDADE];	// fila circular
 static unsigned int inicio;					// indice do primeiro
 static unsigned int qtd;					// quantos estao na fila
@@ -62,15 +66,15 @@ static atomic_long_t st_erros = ATOMIC_LONG_INIT(0);
 // se usa mutex, =1 e se nao =0, se nao, é sem proteção
 static bool usar_mutex = true;
 module_param(usar_mutex, bool, 0444);
-MODULE_PARM_DESC(usar_mutex, "1 = protege a fila com mutex; 0 = sem protecao (demo)");
+MODULE_PARM_DESC(usar_mutex, "1 = protege a fila com mutex (padrao); 0 = sem protecao (demonstracao)");
 
-// trava a fila
+// travam a fila
 static int fila_lock(void){
 	if (!usar_mutex) return 0;
 	return mutex_lock_interruptible(&fila_mutex);
 }
 
-// destrava a fila
+// destravam a fila
 static void fila_unlock(void){
 	if (usar_mutex) mutex_unlock(&fila_mutex);
 }
@@ -82,7 +86,10 @@ static void fila_unlock(void){
 static int emitir (const char *nome){
     unsigned int idx;
     int senha;
-    if (qtd >= (unsigned int)capacidade) return -ENOSPC;
+    if (qtd >= (unsigned int)capacidade){
+        atomic_long_inc(&st_rejeitadas);
+        return -ENOSPC;
+    }
 
     idx = (inicio + qtd) % MAX_CAPACIDADE;
     senha = prox_senha;
@@ -91,6 +98,7 @@ static int emitir (const char *nome){
     fila[idx].senha = senha;
     strscpy(fila[idx].nome, nome, MAX_NOME);
     qtd++;
+    atomic_long_inc(&st_emitidas);
     return senha;
 }
 
@@ -104,6 +112,7 @@ static int chamar(void){
     strscpy(nome_atendimento, fila[inicio].nome, MAX_NOME);
     inicio = (inicio + 1) % MAX_CAPACIDADE;
     qtd--;
+    atomic_long_inc(&st_chamadas);
     return em_atendimento;
 }
 
@@ -113,6 +122,7 @@ static int finalizar(void){
     if (!em_atendimento) return -EINVAL;
     em_atendimento = 0;
     nome_atendimento[0] = '\0';
+    atomic_long_inc(&st_finalizadas);
     return 0;
 }
 
@@ -234,32 +244,27 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
 
     atomic_long_inc(&st_ioctls);
 
-
     if(_IOC_TYPE(cmd) != FILA_MAGIC){
         atomic_long_inc(&st_erros);
         return -ENOTTY;
     }
 
-    if(cmd == FILA_SET_CAPACIDADE && get_user(nova_capacidade, uarg)){
-        atomic_long_inc(&st_erros);
-        return -EFAULT;
-    }
+    if (cmd == FILA_SET_CAPACIDADE && get_user(nova_capacidade, uarg)){
+		atomic_long_inc(&st_erros);
+		return -EFAULT;
+	}
 
-    if(fila_lock()){
-        return -ERESTARTSYS;
-    }
+	if (fila_lock()) return -ERESTARTSYS;
 
     switch (cmd){
     case FILA_NOVA_SENHA:
         resultado = emitir("anonimo");
-
         if (resultado < 0){
             codigo_retorno = resultado;
         } else {
             valor_resposta = resultado;
             responde = true;
         }
-
         break;
 
     case FILA_CHAMAR:
@@ -287,25 +292,23 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
         break;
 
     case FILA_SET_CAPACIDADE:
-        if(nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd){
-            codigo_retorno = -EINVAL;
-        } else{
-            capacidade = nova_capacidade;
-        }
-        break;
+		if (nova_capacidade < 1 || nova_capacidade > MAX_CAPACIDADE || nova_capacidade < (int)qtd) codigo_retorno = -EINVAL;
+		else capacidade = nova_capacidade;
+		break;
 
     default:
+        atomic_long_inc(&st_erros);
         codigo_retorno = -ENOTTY;
         break;
     }
 
     fila_unlock();
 
-    //devolve o resultado ao usuário fora da seção crítica
-    if(codigo_retorno == 0 && responde && put_user(valor_resposta, uarg)) codigo_retorno = -EFAULT;
+    // devolve o resultado ao usuário fora da secao critica
+    if (codigo_retorno == 0 && responde && put_user(valor_resposta, uarg)) codigo_retorno = -EFAULT;
 
-    if(codigo_retorno < 0) atomic_long_inc(&st_erros);
-    return codigo_retorno;
+	if (codigo_retorno < 0) atomic_long_inc(&st_erros);
+	return codigo_retorno;
 }
 
 
@@ -460,6 +463,8 @@ static int __init fila_init(void){
     return 0;
 
     // desfaz na ordem inversa se algo falhar (goto)
+	err_device:
+		device_destroy(fila_class, dev_num);
 	err_class:
 		class_destroy(fila_class);
 	err_cdev:
