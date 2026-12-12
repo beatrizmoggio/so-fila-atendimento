@@ -310,7 +310,7 @@ static long fila_ioctl(struct file *filp, unsigned int cmd, unsigned long arg){
 
 
 // -------------------------------------------------------------------
-// 							PROCESSAMENTO DA FILA
+// 							proc/fila
 // -------------------------------------------------------------------
 static int fila_proc_show(struct seq_file *m, void *v){
 	if (fila_lock()) return -ERESTARTSYS;
